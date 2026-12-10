@@ -62,6 +62,7 @@ This is the production version of **Excel2HTML.py**. This writes the individual 
 #### Configuration options
 - **writedir**: A directory where the individual doi and index HTML pages will be written. \
 - **sqlitefile**: Name of the sqlite database file.  This should be in the directory specified in **writedir** \
+- **apiurl**: URL of the General Commons API to use.  The string 'gc' can be used in place of the actual GC production URL. \
 - **scope**: The scope of the HTML file generation.  Allowed values are: \
 -- *all*:  Generate all of the doi pages and index pages.  This also resets the database. \
 -- *new*: Generate only new doi pages.  New pages are any pages not present in the database. \

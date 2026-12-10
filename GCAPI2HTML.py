@@ -8,8 +8,13 @@ import sqlite3
 import requests
 import json
 from rich.progress import Progress
-import sys
+import logging
 
+
+#from crdclib import crdclib
+import sys
+sys.path.append('../')
+from CRDCLib.src.crdclib import crdclib
 
 pageheader1 = '''<!DOCTYPE html>
 <html lang="en">
@@ -114,7 +119,7 @@ def readXL(xlfile, sheetlist):
         df_collection[sheet] = temp_df
     return df_collection
 
-def getFileURL(filename, url):
+def getFileURL(filename, url, logger:logging=None):
     vars = {"phs_accession": "10.17917", "file_name": filename}
     filequery = """
         query caNanoFiles(
@@ -129,8 +134,8 @@ def getFileURL(filename, url):
             file_url_in_cds
         }
         }"""
-    
-    result = runBentoAPIQuery(url=url, query=filequery, variables=vars)
+    result = crdclib.runBentoAPIQuery(url=url, query=filequery, variables=vars, logger=logger)
+    #result = runBentoAPIQuery(url=url, query=filequery, variables=vars)
     resultlist = result['data']['files']
     if len(resultlist) >= 1:
         temp = resultlist[0]['file_id']
@@ -158,22 +163,25 @@ def processFileName(filename):
 
 
 
-def writeDOIFiles(doi_df, writedir, logo, graphqlurl, verbose=0):
+def writeDOIFiles(doi_df, writedir, logo, graphqlurl, verbose=0, logger:logging=None):
     with Progress() as p:
         t=p.add_task("Writing HTML files....", total=len(doi_df))
         for index, row in doi_df.iterrows():
+            logger.info(f"Writing info from row: {row}")
             if verbose >= 2:
                 print(row)
             if row['doi'] is not None:
                 outfile = f"{writedir}{row['protocol_pk_id']}.html"
+                if logger is not None:
+                    logger.info(f"Writing {outfile}")
                 if verbose >= 2:
                     print(f"Writing {outfile}")
-                with open(outfile, 'w') as f:
+                with open(outfile, 'w', encoding="utf-8") as f:
                     url = f"http://dx.doi.org/{row.doi.strip()}"
                     # Need to grab file name and file URL to boot
                     filename = processFileName(row.file_name)
                     if filename is not None:
-                        file_url = getFileURL(filename, graphqlurl)
+                        file_url = getFileURL(filename, graphqlurl,logger=logger)
                     else:
                         file_url = None
                     f.write(pageheader1.format(url))
@@ -208,12 +216,14 @@ def writeDOIFiles(doi_df, writedir, logo, graphqlurl, verbose=0):
 
 
 
-def writeIndexFile(cursor, writedir, logo, verbose=0):
+def writeIndexFile(cursor, writedir, logo, verbose=0, logger:logging=None):
     #CREATE TABLE fileinfo(doi,phs, protocol_name, protocol_pk_id, protocol_type)
     # WILL NOT WORK UNTIL THE FILE NODE IS ADDED
 
     indexfilename = f"{writedir}index.html"
-    with open(indexfilename, 'w') as r:
+    if logger is not None:
+        logger.info(f"Writing index file {indexfilename}")
+    with open(indexfilename, 'w', encoding="utf-8") as r:
         r.write(indexheader)
         r.write("<body>")
         r.write(logo)
@@ -234,10 +244,12 @@ def writeIndexFile(cursor, writedir, logo, verbose=0):
 
 
 
-def pullKnownFiles(df, cursor):
+def pullKnownFiles(df, cursor, logger:logging=None):
     # NOTE: This needs an update to work with info from the API
     known = []
     seriieslist = []
+    if logger is not None:
+        logger.info('pullKnownFiles: Creating a list of known files.')
 
     # Create a list of known files from the sqlite db
     for row in cursor.execute("SELECT file_name FROM fileinfo "):
@@ -273,7 +285,7 @@ def runBentoAPIQuery(url, query, variables=None):
     else:
         return (f"Error Code: {results.status_code}\n{results.content}")
 
-def buildDOIDataFrame(apiurl, verbose=0):
+def buildDOIDataFrame(apiurl, verbose=0, logger:logging=None):
     allquery = """
          query allProtocols(
                 $phs: String!,
@@ -315,7 +327,7 @@ def buildDOIDataFrame(apiurl, verbose=0):
 
     countvars =  {"phs":"10.17917"}
 
-    countres = runBentoAPIQuery(apiurl, protocolcountquery,countvars)
+    countres = crdclib.runBentoAPIQuery(apiurl, protocolcountquery,countvars, logger=logger)
     count = countres['data']['protocolsCount']
     offset = 0
     first = 50
@@ -327,7 +339,7 @@ def buildDOIDataFrame(apiurl, verbose=0):
         t = p.add_task("Querying GC for protocols.....", total=count)
         while offset < count:
             variables = {"phs":"10.17917", "first": first, "offset": offset}
-            res = runBentoAPIQuery(apiurl, allquery, variables)
+            res = crdclib.runBentoAPIQuery(apiurl, allquery, variables, logger=logger)
 
             #doilist = []
             #count = res['data']['protocolsCount']
@@ -347,7 +359,7 @@ def buildDOIDataFrame(apiurl, verbose=0):
                                 })
                     else:
                         filevars = {"phs_accession": "10.17917", "file_ids": [entry['file_id']]}
-                        fileres = runBentoAPIQuery(apiurl, filequery, filevars)
+                        fileres = crdclib.runBentoAPIQuery(apiurl, filequery, filevars,logger=logger)
                         if verbose >= 3:
                             print(filevars)
                             print(fileres)
@@ -374,6 +386,7 @@ def buildDOIDataFrame(apiurl, verbose=0):
 def main(args):
     logo = '<img src="./assets/images/crdc-logo.svg" alt="CRDC General Commons Logo">'
     cursor = None
+    logger = crdclib.buildLogger(appName='caNanoDOI', logPrefix='caNanoDOI', loggerName='cananodoi', logLevel='debug', logDir='logs')
 
     if args.verbose >= 1:
         print("Reading configuration file")
@@ -384,17 +397,22 @@ def main(args):
     if writedir[-1] != '/':
         writedir = writedir+'/'
 
-
+    logger.info(f"Checking for sqlite file {writedir}{configs['sqlitefile']}")
     if args.verbose >- 1:
         print(f"Checking for sqlite file {writedir}{configs['sqlitefile']}")
     if os.path.isfile(f"{writedir}{configs['sqlitefile']}"):
         if args.verbose >=1:
             print("Datadase existing, establishing connection")
-            conn = sqlite3.connect(f"{writedir}{configs['sqlitefile']}")
-            cursor = conn.cursor()
+        logger.info("Datadase existing, establishing connection")
+        conn = sqlite3.connect(f"{writedir}{configs['sqlitefile']}")
+        cursor = conn.cursor()
     else:
         if args.verbose >= 1:
             print("No database found, creating a new one")
+        logger.info(f"No database found, creating {writedir}{configs['sqlitefile']}")
+        if not os.path.isdir(writedir):
+            logger.info(f"Creating directory {writedir}")
+            os.makedirs(writedir, exist_ok=True)
         conn = sqlite3.connect(f"{writedir}{configs['sqlitefile']}")
         cursor = conn.cursor()
         #cursor.execute("CREATE TABLE fileinfo(title, filename, filetype, doi)")
@@ -421,20 +439,22 @@ def main(args):
     ###########################################
 
     if configs['scope'] == 'all':
+        logger.info("Scope is ALL pages")
         if args.verbose >= 1:
             print("Scope is all pages")
             print("Getting list of existing files")
 
 
-        doi_df = buildDOIDataFrame(configs['apiurl'])
+        doi_df = buildDOIDataFrame(configs['apiurl'], logger=logger)
 
         if args.verbose >= 1:
             print("Clearing existing database")
+        logger.info("Clearing existing database")
         cursor.execute("DELETE FROM fileinfo")
 
         if args.verbose >= 1:
             print("Writing individual DOI files")
-        writeDOIFiles(doi_df,writedir, logo, configs['apiurl'], args.verbose)
+        writeDOIFiles(doi_df,writedir, logo, configs['apiurl'], args.verbose, logger=logger)
 
         if args.verbose >= 3:
             print(doi_df.head())
@@ -456,10 +476,11 @@ def main(args):
     ###########################################
 
     elif configs['scope'] == 'index':
+        logger.info("Scope is INDEX page only")
         if args.verbose >= 1:
             print("Scope is index page only")
             print('Generating a new index.html file')
-        writeIndexFile(cursor, writedir, logo, args.verbose)
+        writeIndexFile(cursor, writedir, logo, args.verbose, logger=logger)
 
     ###########################################
     #                                         #
@@ -468,10 +489,11 @@ def main(args):
     ###########################################
 
     elif configs['scope'] == 'new':
+        logger.info("Scope is NEW pages only")
         #
         #
         #     FOR TESTING ONLY
-        #
+        #logger.info("Running Delete Test")
         #deleteTest(cursor, conn)
         #
         #      FOR TESTING ONLY
@@ -479,13 +501,13 @@ def main(args):
 
         if args.verbose >= 1:
             print("Scope is new pages only")
-        doi_df = buildDOIDataFrame(configs['apiurl'])
+        doi_df = buildDOIDataFrame(configs['apiurl'],logger=logger)
         if args.verbose >= 1:
             print("Removing existing files")
         doi_df = pullKnownFiles(doi_df, cursor)
         if args.verbose >= 1:
             print("Writing new DOI files")
-        writeDOIFiles(doi_df=doi_df, writedir=writedir, logo=logo, graphqlurl=configs['apiurl'], verbose=args.verbose)
+        writeDOIFiles(doi_df=doi_df, writedir=writedir, logo=logo, graphqlurl=configs['apiurl'], verbose=args.verbose, logger=logger)
         if args.verbose >= 1:
             print(f"Updating database {configs['sqlitefile']} with new files")
         if args.verbose >= 2:
@@ -498,10 +520,12 @@ def main(args):
         conn.commit()
         if args.verbose >= 1:
             print("Writing new index.html file")
-        writeIndexFile(cursor, configs['writedir'], logo, args.verbose)
+        writeIndexFile(cursor, configs['writedir'], logo, args.verbose, logger=logger)
 
     else:
-        print('Incorrect scope setting, must be one of "all", "new", or "index"')
+        logger.error('Incorrect scope setting, must be one of "all", "new", or "index"')
+        if args.verbose >=1:
+            print('Incorrect scope setting, must be one of "all", "new", or "index"')
 
 
 
